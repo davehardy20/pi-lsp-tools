@@ -165,6 +165,7 @@ export class LSPClient {
   private readonly root: string;
   private readonly command: string[];
   private readonly timeoutMs: number;
+  private serverVersion: string | undefined;
 
   constructor(root: string, command: string[], timeoutMs = 15_000) {
     this.root = root;
@@ -174,6 +175,7 @@ export class LSPClient {
 
   async start(): Promise<void> {
     if (this.state) return;
+    this.serverVersion = undefined;
 
     let stderrBuffer = "";
     const proc = spawn(this.command[0], this.command.slice(1), {
@@ -235,7 +237,7 @@ export class LSPClient {
 
     // Initialize
     try {
-      await this.withTimeout(
+      const initialized: unknown = await this.withTimeout(
         connection.sendRequest("initialize", {
           processId: process.pid,
           rootUri: pathToFileURL(this.root).href,
@@ -259,6 +261,22 @@ export class LSPClient {
         }),
         this.timeoutMs,
       );
+      if (
+        initialized &&
+        typeof initialized === "object" &&
+        "serverInfo" in initialized
+      ) {
+        const info = initialized.serverInfo;
+        if (
+          info &&
+          typeof info === "object" &&
+          "version" in info &&
+          typeof info.version === "string" &&
+          /^[\w.+-]{1,128}$/.test(info.version)
+        ) {
+          this.serverVersion = info.version;
+        }
+      }
     } catch (err) {
       proc.kill("SIGTERM");
       throw new Error(
@@ -287,6 +305,11 @@ export class LSPClient {
 
     // Wait a moment for server to be ready
     await new Promise((r) => setTimeout(r, 300));
+  }
+
+  /** Version reported by this server's initialize response, never Node's version. */
+  getServerVersion(): string | undefined {
+    return this.serverVersion;
   }
 
   async stop(): Promise<void> {

@@ -29,7 +29,17 @@ import type {
 	LSPLocation,
 	LSPWorkspaceEdit,
 } from "./lsp-client.js";
-import { getLspClient, stopAllLspClients } from "./lsp-service.js";
+import {
+	getAutoInstallEnabled,
+	getInstallationScope,
+	getInstallationTimeoutMs,
+} from "./lsp-server-resolver.js";
+import {
+	getLspClient,
+	getLspInstallationFailures,
+	getLspRuntimeStatus,
+	stopAllLspClients,
+} from "./lsp-service.js";
 import { uriToNormalizedPath } from "./path-utils.js";
 
 // ── Package metadata ───────────────────────────────────────────────────
@@ -841,13 +851,30 @@ export default function lspToolsExtension(pi: ExtensionAPI) {
 		description: "Show LSP tools package status",
 		handler: async (_args, _ctx: ExtensionContext) => {
 			const metadata = getPackageMetadata();
+			const servers = getLspRuntimeStatus();
+			const installationFailures = getLspInstallationFailures();
+			let installation: string;
+			try {
+				installation = `installation: ${getAutoInstallEnabled() ? `enabled (${getInstallationScope()})` : "disabled"}; timeout=${getInstallationTimeoutMs()}ms`;
+			} catch (error) {
+				installation = `installation: invalid configuration (${error instanceof Error ? error.message : "unknown error"})`;
+			}
 			pi.sendMessage({
 				customType: "package-output",
 				content: [
 					`${metadata.name} v${metadata.version}`,
 					`source: ${metadata.sourcePath}`,
+					installation,
+					...servers.map(
+						(server) =>
+							`${server.serverId}: ${server.executable} (${server.source}; version=${server.version ?? "not reported"})`,
+					),
+					...installationFailures.map(
+						(failure) =>
+							`${failure.serverId}: installation ${failure.reason}; descendant cleanup ${failure.cleanup}`,
+					),
 				].join("\n"),
-				details: metadata,
+				details: { ...metadata, servers, installationFailures },
 				display: true,
 			});
 		},

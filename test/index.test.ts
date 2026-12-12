@@ -12,7 +12,6 @@ import type {
 import {
   findServerForExtension,
   findServerForFile,
-  getAutoInstallEnabled,
   getMergedServers,
   resetCache,
 } from "../src/lsp-server-resolver.js";
@@ -732,10 +731,6 @@ describe("lsp-server-resolver", () => {
       expect(server.extensions).toBeInstanceOf(Array);
       expect(server.extensions.length).toBeGreaterThan(0);
     }
-  });
-
-  it("auto-install defaults to enabled", () => {
-    expect(getAutoInstallEnabled()).toBe(true);
   });
 });
 

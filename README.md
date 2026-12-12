@@ -48,19 +48,39 @@ The package ships built-in support for these language servers:
 
 ## LSP runtime requirements
 
-This package requires the language server binaries to be available in your
-`PATH`. It does **not** bundle the language servers themselves — they are
-external processes managed outside of Pi.
+Language servers are external processes; this package does not bundle them.
+Use commands available through absolute `PATH` entries, or configure an
+absolute executable path in `~/.pi/lsp-config.yaml`. Relative command paths
+and relative `PATH` entries are not used for discovery.
 
 ### Auto-install
 
-By default, the package attempts to auto-install missing language servers
-using `npm install -g`, `rustup`, or `go install` as appropriate. This can
-be disabled or configured via `~/.pi/lsp-config.yaml`:
+Automatic installation is **disabled by default**. Installed servers keep
+working without enabling it. To opt into global installations using
+`npm install -g`, `rustup`, or `go install`, configure
+`~/.pi/lsp-config.yaml`:
 
 ```yaml
-autoInstall: false
+autoInstall: true
+installationScope: global
+installationTimeoutMs: 60000
 ```
+
+The timeout is one total budget for installation and command discovery, accepts
+integers from 1 to 600000 ms, and applies to npm, Rust and Go. Shutdown cancels
+pending installations. Installation uses argument arrays without a shell.
+Timeout and cancellation settle even if a descendant keeps an output pipe open.
+Termination is best effort: an escaped descendant may survive, so uncertain
+cleanup is retained in `/lsp-status` rather than reported as complete.
+
+Global installation failure never falls back to changing project dependencies.
+To allow npm-based servers to be added to a project's development dependencies,
+explicitly set `installationScope: project` as well as `autoInstall: true`.
+That scope uses the project's lockfile-selected package manager, requires a
+`package.json`, and does not fall back to a global install. TypeScript installs
+both `typescript-language-server` and `typescript`. Project scope does not
+install Rust or Go components. Existing `autoInstall: true` configurations
+continue to permit global installations only.
 
 ### Manual install
 
@@ -148,6 +168,10 @@ Run `/lsp-status` to confirm:
 
 - Package name and version
 - Loaded source path
+- Installation policy and deadline
+- Each running server's selected executable, discovery source and version
+  when supplied in the LSP initialize response (otherwise `not reported`)
+- Recent installation timeout/cancellation/output failures and unverified cleanup
 
 If LSP tools appear twice, Pi may be loading both the package and the old
 local extension. Disable or remove the old local auto-discovered extension
