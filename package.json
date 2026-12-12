@@ -35,6 +35,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "cross-spawn": "7.1.2",
     "vscode-jsonrpc": "^9.0.0-next.11",
     "yaml": "^2.7.1"
   },
@@ -52,6 +53,7 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^0.74.0",
+    "@types/cross-spawn": "6.0.6",
     "@types/node": "^24.7.2",
     "typebox": "^1.1.24",
     "typescript": "^5.9.3",

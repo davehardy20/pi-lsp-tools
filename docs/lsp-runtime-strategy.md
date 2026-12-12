@@ -34,7 +34,7 @@ with the Pi extension runtime.
 | `lsp-client.ts` | Manages JSON-RPC communication with a single language server process via `vscode-jsonrpc`. |
 | `lsp-service.ts` | Owns the client cache; deduplicates startup and orchestrates shutdown. |
 | `lsp-server-resolver.ts` | Maps file extensions to server commands. Reads `~/.pi/lsp-config.yaml` for overrides. |
-| `lsp-auto-installer.ts` | Attempts to install missing language server binaries. Falls back gracefully. |
+| `lsp-auto-installer.ts` | Resolves executable paths and installs known servers only within an explicit installation scope and deadline. |
 | `lsp-utils.ts` | File filtering and grouping by server/workspace. Used by post-turn-linter too. |
 | `path-utils.ts` | Path normalization, URI conversion, and comparison utilities. |
 
@@ -101,10 +101,14 @@ and occurs only when an activated operational tool is executed.
 4. If a cached client exists and is alive → return it immediately.
 5. If a pending start exists for the same key → return the existing promise
    (prevents concurrent starts for the same server+root).
-6. Service checks if the server binary exists on `PATH`.
-7. If not found and `autoInstall` is enabled → attempt auto-install via
-   `lsp-auto-installer.ts`.
-8. Service creates an `LSPClient` and calls `start()`.
+6. Service resolves an absolute configured executable or searches absolute
+   `PATH` entries; executable files are required.
+7. If not found and `autoInstall: true` is explicit → attempt installation
+   using the configured scope and total deadline. Otherwise return null with
+   manual installation instructions.
+8. Service creates an `LSPClient` with the **resolved or installer-returned
+   executable**, retaining the configured arguments, then calls `start()`.
+   Pending ownership covers installation as well as client startup.
 9. `LSPClient.start()`:
    - Spawns the language server process with `stdio: ['pipe', 'pipe', 'pipe']`.
    - Creates a JSON-RPC `MessageConnection` over stdin/stdout.
@@ -117,13 +121,20 @@ and occurs only when an activated operational tool is executed.
 
 1. Pi fires `session_shutdown` event.
 2. Extension calls `stopAllLspClients(ctx)`.
+   Pending installation controllers are aborted before waiting for startup
+   promises, and no client may start after its startup has been cancelled.
 3. For each cached client:
    - Closes all open documents via `textDocument/didClose`.
    - Sends `shutdown` request.
    - Sends `exit` notification.
-   - Disposes the connection.
-   - Kills the process with `SIGTERM`.
-   - Force-kills with `SIGKILL` after 5 seconds if still alive.
+   - Disposes the connection after a bounded protocol attempt.
+   - Allows graceful exit, then requests `SIGTERM` and `SIGKILL` if needed.
+   - Waits for the owned process's actual `close` event, including stdio closure,
+     before reporting successful cleanup. A sent signal is not exit evidence.
+   - Uses one shutdown budget capped at 5 seconds (or the smaller client request
+     timeout), including protocol, graceful exit and escalation. If closure
+     cannot be confirmed, destroys owned streams and reports unverified cleanup
+     rather than waiting forever or claiming the process tree terminated.
 4. Client cache is cleared.
 5. Shutdown errors from already-destroyed streams are suppressed to allow
    downstream handlers (e.g., orchestrator recovery) to run cleanly.
@@ -138,17 +149,41 @@ and occurs only when an activated operational tool is executed.
 
 ## Auto-install strategy
 
-When a language server binary is not found on `PATH`:
+Automatic installation is off unless `autoInstall: true` is explicitly present
+in the user-owned `~/.pi/lsp-config.yaml`. No project configuration enables it.
 
-1. If `autoInstall` is disabled in `~/.pi/lsp-config.yaml` → skip.
-2. Notify the user that auto-install is being attempted.
-3. **rust-analyzer**: Use `rustup component add rust-analyzer`.
-4. **gopls**: Use `go install golang.org/x/tools/gopls@latest`.
-5. **npm-based servers**: Try `npm install -g <package>`, then fall back to
-   local project install using the detected package manager.
-6. If install succeeds → continue with startup.
-7. If install fails → notify the user with manual install instructions and
-   return null (no client).
+`installationScope: global` is the default scope for an opted-in install:
+Rust uses `rustup component add rust-analyzer`, Go uses
+`go install golang.org/x/tools/gopls@latest`, and npm servers use
+`npm install -g` with a fixed known package list. Discovery includes npm's
+global prefix, Cargo's bin directory, and Go's configured GOBIN/GOPATH, so a
+successful installation need not already be reachable through PATH.
+
+`installationScope: project` is a separate explicit authorization to change
+project development dependencies. It requires `package.json` and uses pnpm,
+Yarn, Bun, or npm according to the project's lockfile (npm when absent).
+TypeScript always installs both `typescript-language-server` and `typescript`.
+This scope only supports npm-based servers. Neither scope falls back to the
+other on failure; absolute/custom server commands are never auto-installed.
+
+Every installation and discovery subprocess shares one total
+`installationTimeoutMs` deadline (1–600000 ms, default 60000). Commands use
+executable-and-argument arrays with `shell: false`, capped captured output, and asynchronous
+timeout/cancellation. On POSIX termination of the owned process group is
+requested on timeout or abort; Windows uses direct-child termination. The
+operation settles independently of the child `close` event and destroys its
+owned output stream, because an escaped descendant may retain that pipe.
+Escaped descendants are not signalled through unverified child-reported PIDs.
+Cleanup remains unverified, and bounded recent failure evidence is retained for
+`/lsp-status`, including cancellation during shutdown. Failure returns no client and
+manual installation instructions. There is no automatic `npx` download path.
+
+Both installation and language-server startup use exact-pinned `cross-spawn`
+for Windows command shims. Native executables still receive argument arrays;
+when Windows requires `cmd.exe` for a `.cmd` shim, the dependency handles
+command resolution and quoting rather than this package assembling a shell
+command or implementing its own escaping. Fixed install package names remain
+unchanged.
 
 ## Document synchronization
 
@@ -175,6 +210,7 @@ Before each LSP request (definition, references, etc.), the client:
 | --- | --- |
 | `vscode-jsonrpc` | JSON-RPC protocol over stdio for LSP communication |
 | `yaml` | Parsing `~/.pi/lsp-config.yaml` |
+| `cross-spawn` | Cross-platform executable/shim spawning with maintained Windows argument handling |
 
 ### Peer dependencies (provided by Pi runtime)
 
@@ -193,10 +229,14 @@ them. Each must be installed separately and available on the system `PATH`.
 ### `~/.pi/lsp-config.yaml`
 
 ```yaml
-# Enable/disable auto-install (default: true)
-autoInstall: true
+# Explicit permission for automatic installs (default: false)
+autoInstall: false
 
-# Timeout for install commands in ms (default: 60000)
+# Where an explicitly enabled install may write (default: global)
+# project is a separate opt-in to changing project development dependencies
+installationScope: global
+
+# Total install/discovery budget in ms (integer 1–600000, default: 60000)
 installationTimeoutMs: 60000
 
 # Server overrides and custom servers
@@ -221,7 +261,7 @@ read once per process lifetime unless explicitly reset.
 | Scenario | Behavior |
 | --- | --- |
 | No server for file extension | Tool returns "No LSP server available" error |
-| Server binary not found | Auto-install attempted; if fails, tool returns error with manual install instructions |
+| Server binary not found | No installation by default; explicit opt-in uses only the configured scope, otherwise manual instructions |
 | Server fails to start | Error notification to user; tool returns null |
 | Request timeout (15s default) | `LSPRequestTimeout` error thrown |
 | Server crashes mid-session | Client marked as not alive; next request creates a new client |
@@ -296,7 +336,16 @@ with the UI layer. This makes the package safe for headless Pi usage.
 
 Run `/lsp-status` in Pi to see:
 
-- Package name and version
-- Loaded source path
+- Package name/version and loaded source path
+- Installation permission, scope and deadline
+- Running server executable and resolved filesystem target, discovery source,
+  workspace root and server-reported version when present
+- Up to 32 recent installation failures with timeout/cancellation/output/spawn
+  reason and explicit unverified descendant cleanup
+
+Version evidence comes from the server's `initialize` response. An absent
+version stays unknown; the Node interpreter version is not substituted for a
+wrapped language server's version. The status command does not start servers
+or probe generic `--version` commands.
 
 This helps diagnose stale package copies or duplicate registrations.

@@ -8,22 +8,42 @@
  * Original: ~/.pi/agent/extensions/shared/lsp-service.ts
  */
 
-import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import {
   getInstallInstructions,
+  type InstallDiagnostic,
   installLanguageServer,
+  resolveServerExecutable,
 } from "./lsp-auto-installer.js";
 import { LSPClient, type LSPDiagnostic } from "./lsp-client.js";
 import {
   findServerForFile,
   findWorkspaceRoot,
   getAutoInstallEnabled,
+  getInstallationScope,
+  getInstallationTimeoutMs,
 } from "./lsp-server-resolver.js";
 
 // ── Client cache ───────────────────────────────────────────────────────
 
 const clients = new Map<string, LSPClient>(); // key: "serverId:root"
 const pendingStarts = new Map<string, Promise<LSPClient | null>>();
+const startupControllers = new Map<string, AbortController>();
+export interface LspRuntimeStatus {
+  serverId: string;
+  workspaceRoot: string;
+  executable: string;
+  realPath: string;
+  source: "configured" | "path" | "installed-global" | "installed-project";
+  version?: string;
+}
+const runtimeStatuses = new Map<string, LspRuntimeStatus>();
+export interface LspInstallationFailure extends InstallDiagnostic {
+  serverId: string;
+  workspaceRoot: string;
+}
+const installationFailures = new Map<string, LspInstallationFailure>();
 let stoppingAllPromise: Promise<void> | null = null;
 let shuttingDown = false;
 
@@ -40,6 +60,18 @@ export function getAliveLspClientKeys(): string[] {
   return Array.from(clients.entries())
     .filter(([, c]) => c.isAlive())
     .map(([k]) => k);
+}
+
+export function getLspRuntimeStatus(): LspRuntimeStatus[] {
+  return getAliveLspClientKeys().flatMap((key) => {
+    const status = runtimeStatuses.get(key);
+    return status ? [{ ...status }] : [];
+  });
+}
+
+/** Retain bounded failure evidence even after shutdown cancels an installation. */
+export function getLspInstallationFailures(): LspInstallationFailure[] {
+  return [...installationFailures.values()].map((failure) => ({ ...failure }));
 }
 
 export function updateLspStatus(ctx: LspServiceContext): void {
@@ -72,49 +104,94 @@ export async function getLspClient(
   const pendingStart = pendingStarts.get(key);
   if (pendingStart) return pendingStart;
 
-  // Check if binary exists
-  const binaryName = server.command[0];
-  const isWindows = process.platform === "win32";
-  let binaryExists = false;
-  try {
-    const checkCmd = isWindows ? "where" : "which";
-    const result = spawnSync(checkCmd, [binaryName], { stdio: "ignore" });
-    binaryExists = result.status === 0;
-  } catch {
-    binaryExists = false;
-  }
-
-  // Try auto-install
-  if (!binaryExists && getAutoInstallEnabled()) {
-    safeNotify(
-      ctx,
-      `🔧 LSP: ${server.id} not found. Attempting auto-install...`,
-      "info",
-    );
-    const installed = await installLanguageServer(server.id, binaryName, root);
-    if (!installed) {
-      safeNotify(
-        ctx,
-        `❌ LSP: Failed to auto-install ${server.id}.\nInstall manually:\n  ${getInstallInstructions(binaryName)}`,
-        "error",
-      );
-      return null;
-    }
-    safeNotify(ctx, `✅ LSP: ${server.id} installed successfully.`, "info");
-  }
-
-  const startupPromise = (async () => {
-    const client = new LSPClient(root, server.command);
+  const controller = new AbortController();
+  startupControllers.set(key, controller);
+  installationFailures.delete(key);
+  // Register before any asynchronous installation/start work can yield.
+  const startupPromise = Promise.resolve().then(async () => {
+    let client: LSPClient | undefined;
     try {
+      if (controller.signal.aborted) return null;
+      const binaryName = server.command[0];
+      let executable = resolveServerExecutable(binaryName);
+      let source: LspRuntimeStatus["source"] = isAbsolute(binaryName)
+        ? "configured"
+        : "path";
+      if (!executable) {
+        if (!getAutoInstallEnabled()) {
+          safeNotify(
+            ctx,
+            `LSP: ${server.id} is unavailable; automatic installation is disabled.\nInstall manually:\n  ${getInstallInstructions(binaryName)}`,
+            "warning",
+          );
+          return null;
+        }
+        const scope = getInstallationScope();
+        safeNotify(
+          ctx,
+          `🔧 LSP: ${server.id} not found. Attempting ${scope} installation...`,
+          "info",
+        );
+        executable = await installLanguageServer(server.id, binaryName, root, {
+          scope,
+          timeoutMs: getInstallationTimeoutMs(),
+          signal: controller.signal,
+          onDiagnostic: (diagnostic) => {
+            installationFailures.set(key, {
+              ...diagnostic,
+              serverId: server.id,
+              workspaceRoot: root,
+            });
+            if (installationFailures.size > 32) {
+              const oldest = installationFailures.keys().next().value;
+              if (oldest) installationFailures.delete(oldest);
+            }
+            safeNotify(
+              ctx,
+              `LSP: ${server.id} installation ${diagnostic.reason}; descendant cleanup is unverified.`,
+              "warning",
+            );
+          },
+        });
+        if (controller.signal.aborted || shuttingDown || stoppingAllPromise)
+          return null;
+        if (!executable) {
+          safeNotify(
+            ctx,
+            `❌ LSP: Failed to install ${server.id}.\nInstall manually:\n  ${getInstallInstructions(binaryName)}`,
+            "error",
+          );
+          return null;
+        }
+        source = scope === "global" ? "installed-global" : "installed-project";
+      }
+      if (controller.signal.aborted || shuttingDown || stoppingAllPromise)
+        return null;
+      client = new LSPClient(root, [executable, ...server.command.slice(1)]);
       await client.start();
-      if (shuttingDown || stoppingAllPromise) {
+      if (controller.signal.aborted || shuttingDown || stoppingAllPromise) {
         await stopClientForShutdown(client);
         return null;
       }
       clients.set(key, client);
+      let realPath = executable;
+      try {
+        realPath = realpathSync(executable);
+      } catch {
+        /* diagnostic only */
+      }
+      runtimeStatuses.set(key, {
+        serverId: server.id,
+        workspaceRoot: root,
+        executable,
+        realPath,
+        source,
+        version: client.getServerVersion?.(),
+      });
       updateLspStatus(ctx);
       return client;
     } catch (err) {
+      if (client) await stopClientForShutdown(client);
       if (!(shuttingDown || stoppingAllPromise)) {
         safeNotify(
           ctx,
@@ -125,8 +202,9 @@ export async function getLspClient(
       return null;
     } finally {
       pendingStarts.delete(key);
+      startupControllers.delete(key);
     }
-  })();
+  });
 
   pendingStarts.set(key, startupPromise);
   return startupPromise;
@@ -145,12 +223,14 @@ export async function stopAllLspClients(ctx: LspServiceContext): Promise<void> {
   if (stoppingAllPromise) return stoppingAllPromise;
 
   shuttingDown = true;
+  for (const controller of startupControllers.values()) controller.abort();
   stoppingAllPromise = (async () => {
     await Promise.allSettled(
       Array.from(clients.values(), (client) => stopClientForShutdown(client)),
     );
     await Promise.allSettled(Array.from(pendingStarts.values()));
     clients.clear();
+    runtimeStatuses.clear();
     updateLspStatus(ctx);
   })().finally(() => {
     clients.clear();

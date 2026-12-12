@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parse as yamlParse } from "yaml";
+import type { InstallationScope } from "./lsp-auto-installer.js";
 
 export interface LSPServerConfig {
   id: string;
@@ -23,6 +24,7 @@ export interface LSPServerConfig {
 interface LSPConfigFile {
   autoInstall?: boolean;
   installationTimeoutMs?: number;
+  installationScope?: InstallationScope;
   servers?: Record<string, Omit<LSPServerConfig, "id">>;
 }
 
@@ -73,7 +75,9 @@ function loadConfigFile(): LSPConfigFile {
   try {
     if (fs.existsSync(configPath)) {
       const content = fs.readFileSync(configPath, "utf8");
-      return yamlParse(content) as LSPConfigFile;
+      const config: unknown = yamlParse(content);
+      if (config && typeof config === "object" && !Array.isArray(config))
+        return config as LSPConfigFile;
     }
   } catch {
     // ignore config load errors
@@ -89,11 +93,25 @@ function getConfig(): LSPConfigFile {
 }
 
 export function getAutoInstallEnabled(): boolean {
-  return getConfig().autoInstall !== false;
+  return getConfig().autoInstall === true;
 }
 
 export function getInstallationTimeoutMs(): number {
-  return getConfig().installationTimeoutMs ?? 60_000;
+  const timeout = getConfig().installationTimeoutMs ?? 60_000;
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 600_000) {
+    throw new Error(
+      "installationTimeoutMs must be an integer from 1 to 600000",
+    );
+  }
+  return timeout;
+}
+
+export function getInstallationScope(): InstallationScope {
+  const scope = getConfig().installationScope ?? "global";
+  if (scope !== "global" && scope !== "project") {
+    throw new Error("installationScope must be global or project");
+  }
+  return scope;
 }
 
 export function getMergedServers(): LSPServerConfig[] {
