@@ -39,4 +39,4 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test -- test/lsp-windows-shims.test.ts test/lsp-config.test.ts
+      - run: npm test -- test/lsp-windows-shims.test.ts test/lsp-config.test.ts test/lsp-shutdown.test.ts

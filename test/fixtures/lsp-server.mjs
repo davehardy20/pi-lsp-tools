@@ -1,5 +1,9 @@
 // Disposable stdio server for the package's runtime integration test.
+import { writeFileSync } from "node:fs";
+
 if (process.argv[2] !== "--stdio") process.exit(2);
+const exitMode = process.argv[3];
+if (exitMode === "ignore") process.on("SIGTERM", () => {});
 let input = Buffer.alloc(0);
 function send(message) {
   const body = JSON.stringify(message);
@@ -33,9 +37,16 @@ process.stdin.on("data", (chunk) => {
         },
       });
     } else if (message.method === "shutdown") {
-      send({ jsonrpc: "2.0", id: message.id, result: null });
+      if (exitMode !== "ignore-shutdown")
+        send({ jsonrpc: "2.0", id: message.id, result: null });
     } else if (message.method === "exit") {
-      process.exit(0);
+      if (exitMode !== "ignore") {
+        setTimeout(() => {
+          if (process.argv[4])
+            writeFileSync(process.argv[4], "gracefully exited");
+          process.exit(0);
+        }, Number(exitMode) || 0);
+      }
     }
   }
 });

@@ -203,8 +203,9 @@ npm test
 ```
 
 PR checks run locked installs, typecheck, build and the full suite on Ubuntu.
-A Windows job also runs typecheck/build and real `.cmd` contracts for npm,
-pnpm, Yarn and a language-server fixture, including literal argument handling.
+A Windows job also runs typecheck/build, bounded process-shutdown contracts,
+and real `.cmd` contracts for npm, pnpm, Yarn and a language-server fixture,
+including literal argument handling and confirmed graceful exit.
 Those Windows contracts require Windows and are skipped on other platforms;
 the existing full suite is not a claim of full Windows parity.
 

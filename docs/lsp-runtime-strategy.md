@@ -127,9 +127,14 @@ and occurs only when an activated operational tool is executed.
    - Closes all open documents via `textDocument/didClose`.
    - Sends `shutdown` request.
    - Sends `exit` notification.
-   - Disposes the connection.
-   - Kills the process with `SIGTERM`.
-   - Force-kills with `SIGKILL` after 5 seconds if still alive.
+   - Disposes the connection after a bounded protocol attempt.
+   - Allows graceful exit, then requests `SIGTERM` and `SIGKILL` if needed.
+   - Waits for the owned process's actual `close` event, including stdio closure,
+     before reporting successful cleanup. A sent signal is not exit evidence.
+   - Uses one shutdown budget capped at 5 seconds (or the smaller client request
+     timeout), including protocol, graceful exit and escalation. If closure
+     cannot be confirmed, destroys owned streams and reports unverified cleanup
+     rather than waiting forever or claiming the process tree terminated.
 4. Client cache is cleared.
 5. Shutdown errors from already-destroyed streams are suppressed to allow
    downstream handlers (e.g., orchestrator recovery) to run cleanly.

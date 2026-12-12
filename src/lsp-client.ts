@@ -107,6 +107,7 @@ function normalizeDocumentSymbol(
 interface LSPClientState {
   connection: MessageConnection;
   process: ReturnType<typeof spawn>;
+  closure: { closed: boolean; done: Promise<void> };
   diagnostics: Map<string, LSPDiagnostic[]>;
   documentVersions: Map<string, number>;
   openDocuments: Set<string>;
@@ -182,6 +183,19 @@ export class LSPClient {
       cwd: this.root,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+    });
+    let closed!: () => void;
+    const closure = {
+      closed: false,
+      done: new Promise<void>((resolve) => {
+        closed = resolve;
+      }),
+    };
+    // Observe from spawn time: exit/kill acknowledgement is not stdio closure,
+    // especially when Windows launches an npm-style wrapper process.
+    proc.once("close", () => {
+      closure.closed = true;
+      closed();
     });
 
     if (!proc.stdin || !proc.stdout || !proc.stderr) {
@@ -296,6 +310,7 @@ export class LSPClient {
     this.state = {
       connection,
       process: proc,
+      closure,
       diagnostics,
       documentVersions,
       openDocuments,
@@ -317,52 +332,88 @@ export class LSPClient {
     if (this.stoppingPromise) return this.stoppingPromise;
 
     const state = this.state;
-    const { connection, process } = state;
+    const { connection, process, closure } = state;
     state.alive = false;
     state.shuttingDown = true;
 
     this.stoppingPromise = (async () => {
-      // Close all open documents before shutting down
-      for (const filePath of state.openDocuments) {
-        if (canWriteToProcess(process)) {
+      const budget = Math.max(1, Math.min(this.timeoutMs, 5000));
+      const deadline = Date.now() + budget;
+      const protocolDeadline = Date.now() + Math.max(1, Math.floor(budget / 2));
+      const duringProtocol = <T>(operation: () => Promise<T>): Promise<T> => {
+        const remaining = protocolDeadline - Date.now();
+        if (remaining <= 0)
+          return Promise.reject(new Error("LSP shutdown protocol timed out"));
+        return this.withTimeout(operation(), remaining);
+      };
+      const waitForClose = async (fraction = 1): Promise<boolean> => {
+        if (closure.closed) return true;
+        const remaining = Math.floor((deadline - Date.now()) * fraction);
+        if (remaining <= 0) return false;
+        return this.withTimeout(closure.done, remaining).then(
+          () => true,
+          () => false,
+        );
+      };
+      const terminate = (signal: NodeJS.Signals) => {
+        // `killed` only confirms a previous signal request, not process exit.
+        if (process.exitCode === null && process.signalCode === null) {
           try {
-            await sendNotificationSafely(connection, "textDocument/didClose", {
-              textDocument: { uri: pathToFileURL(filePath).href },
-            });
-          } catch (error) {
-            if (!isIgnorableShutdownError(error)) throw error;
+            process.kill(signal);
+          } catch {
+            /* final closure proof decides success */
           }
         }
-      }
-      state.openDocuments.clear();
-
-      if (canWriteToProcess(process)) {
+      };
+      let protocolError: unknown;
+      try {
+        for (const filePath of state.openDocuments) {
+          if (canWriteToProcess(process)) {
+            await duringProtocol(() =>
+              sendNotificationSafely(connection, "textDocument/didClose", {
+                textDocument: { uri: pathToFileURL(filePath).href },
+              }),
+            );
+          }
+        }
+        if (canWriteToProcess(process)) {
+          await duringProtocol(() =>
+            sendRequestSafely(connection, "shutdown", {}),
+          );
+          if (canWriteToProcess(process)) {
+            await duringProtocol(() =>
+              sendNotificationSafely(connection, "exit", {}),
+            );
+          }
+        }
+      } catch (error) {
+        if (!isIgnorableShutdownError(error)) protocolError = error;
+      } finally {
+        state.openDocuments.clear();
         try {
-          await sendRequestSafely(connection, "shutdown", {});
+          connection.dispose();
         } catch (error) {
-          if (!isIgnorableShutdownError(error)) throw error;
+          if (!isIgnorableShutdownError(error)) protocolError ??= error;
         }
-
-        if (canWriteToProcess(process)) {
-          try {
-            await sendNotificationSafely(connection, "exit", {});
-          } catch (error) {
-            if (!isIgnorableShutdownError(error)) throw error;
+      }
+      // Let the protocol exit complete before killing a wrapper that still owns
+      // the server. Every phase consumes the same bounded shutdown deadline.
+      if (!(await waitForClose(0.5))) {
+        terminate("SIGTERM");
+        if (!(await waitForClose(0.5))) {
+          terminate("SIGKILL");
+          if (!(await waitForClose())) {
+            process.stdin?.destroy();
+            process.stdout?.destroy();
+            process.stderr?.destroy();
+            process.unref();
+            throw new Error(
+              "LSP process closure could not be confirmed; descendant cleanup is unverified",
+            );
           }
         }
       }
-
-      connection.dispose();
-      if (!process.killed && process.exitCode === null) {
-        process.kill("SIGTERM");
-      }
-
-      // Force kill after timeout
-      setTimeout(() => {
-        if (!process.killed && process.exitCode === null) {
-          process.kill("SIGKILL");
-        }
-      }, 5000);
+      if (protocolError) throw protocolError;
     })().finally(() => {
       if (this.state === state) {
         this.state = null;
@@ -614,15 +665,22 @@ export class LSPClient {
     promise: Promise<T>,
     timeoutMs: number,
   ): Promise<T> {
-    return Promise.race([
-      promise,
-      new Promise<T>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`LSP request timeout after ${timeoutMs}ms`)),
-          timeoutMs,
-        ),
-      ),
-    ]);
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`LSP request timeout after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
   }
 
   private inferLanguageId(filePath: string): string {

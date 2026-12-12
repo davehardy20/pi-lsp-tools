@@ -72,7 +72,8 @@ describe.runIf(process.platform === "win32")("real Windows package-manager/serve
       "test-language-server",
       fileURLToPath(new URL("./fixtures/lsp-server.mjs", import.meta.url)),
     );
-    const client = new LSPClient(root, [command, "--stdio"]);
+    const exitMarker = join(root, "server-exited");
+    const client = new LSPClient(root, [command, "--stdio", "100", exitMarker]);
     try {
       await client.start();
       expect(client.isAlive()).toBe(true);
@@ -80,5 +81,6 @@ describe.runIf(process.platform === "win32")("real Windows package-manager/serve
     } finally {
       await client.stop();
     }
+    expect(existsSync(exitMarker)).toBe(true);
   });
 });
