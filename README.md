@@ -68,7 +68,10 @@ installationTimeoutMs: 60000
 
 The timeout is one total budget for installation and command discovery, accepts
 integers from 1 to 600000 ms, and applies to npm, Rust and Go. Shutdown cancels
-pending installations. Installation uses argument arrays without a shell.
+pending installations. Commands remain executable-and-argument arrays.
+The pinned `cross-spawn` adapter handles Windows package-manager and language
+server `.cmd` shims using its maintained quoting rules; no shell command
+strings are assembled by this package.
 Timeout and cancellation settle even if a descendant keeps an output pipe open.
 Termination is best effort: an escaped descendant may survive, so uncertain
 cleanup is retained in `/lsp-status` rather than reported as complete.
@@ -198,6 +201,12 @@ npm run typecheck
 npm run build
 npm test
 ```
+
+PR checks run locked installs, typecheck, build and the full suite on Ubuntu.
+A Windows job also runs typecheck/build and real `.cmd` contracts for npm,
+pnpm, Yarn and a language-server fixture, including literal argument handling.
+Those Windows contracts require Windows and are skipped on other platforms;
+the existing full suite is not a claim of full Windows parity.
 
 ## Package-local source layout
 

@@ -163,7 +163,7 @@ other on failure; absolute/custom server commands are never auto-installed.
 
 Every installation and discovery subprocess shares one total
 `installationTimeoutMs` deadline (1–600000 ms, default 60000). Commands use
-argument arrays with `shell: false`, capped captured output, and asynchronous
+executable-and-argument arrays with `shell: false`, capped captured output, and asynchronous
 timeout/cancellation. On POSIX termination of the owned process group is
 requested on timeout or abort; Windows uses direct-child termination. The
 operation settles independently of the child `close` event and destroys its
@@ -172,6 +172,13 @@ Escaped descendants are not signalled through unverified child-reported PIDs.
 Cleanup remains unverified, and bounded recent failure evidence is retained for
 `/lsp-status`, including cancellation during shutdown. Failure returns no client and
 manual installation instructions. There is no automatic `npx` download path.
+
+Both installation and language-server startup use exact-pinned `cross-spawn`
+for Windows command shims. Native executables still receive argument arrays;
+when Windows requires `cmd.exe` for a `.cmd` shim, the dependency handles
+command resolution and quoting rather than this package assembling a shell
+command or implementing its own escaping. Fixed install package names remain
+unchanged.
 
 ## Document synchronization
 
@@ -198,6 +205,7 @@ Before each LSP request (definition, references, etc.), the client:
 | --- | --- |
 | `vscode-jsonrpc` | JSON-RPC protocol over stdio for LSP communication |
 | `yaml` | Parsing `~/.pi/lsp-config.yaml` |
+| `cross-spawn` | Cross-platform executable/shim spawning with maintained Windows argument handling |
 
 ### Peer dependencies (provided by Pi runtime)
 

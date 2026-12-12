@@ -8,9 +8,9 @@
  * Original: ~/.pi/agent/extensions/shared/lsp-client.ts
  */
 
-import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import spawn from "cross-spawn";
 import {
   createMessageConnection,
   type MessageConnection,
