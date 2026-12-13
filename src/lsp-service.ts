@@ -10,6 +10,7 @@
 
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { resolveManagedLspCommand } from "./lsp-host-tools.js";
 import {
   getInstallInstructions,
   type InstallDiagnostic,
@@ -35,7 +36,21 @@ export interface LspRuntimeStatus {
   workspaceRoot: string;
   executable: string;
   realPath: string;
-  source: "configured" | "path" | "installed-global" | "installed-project";
+  source:
+    | "configured"
+    | "path"
+    | "installed-global"
+    | "installed-project"
+    | "shared";
+  entryPath?: string;
+  requestedCommand?: string;
+  interpreter?: string;
+  packageName?: string;
+  packageVersion?: string;
+  packageVersionEvidence?: "package-manifest";
+  baselineVersion?: string;
+  baselineDrift?: boolean;
+  /** Optional actual initialize.serverInfo.version; never the package or Node version. */
   version?: string;
 }
 const runtimeStatuses = new Map<string, LspRuntimeStatus>();
@@ -113,10 +128,13 @@ export async function getLspClient(
     try {
       if (controller.signal.aborted) return null;
       const binaryName = server.command[0];
-      let executable = resolveServerExecutable(binaryName);
-      let source: LspRuntimeStatus["source"] = isAbsolute(binaryName)
-        ? "configured"
-        : "path";
+      const managed = resolveManagedLspCommand(server.command, root);
+      let executable = managed?.command ?? resolveServerExecutable(binaryName);
+      let source: LspRuntimeStatus["source"] = managed
+        ? "shared"
+        : isAbsolute(binaryName)
+          ? "configured"
+          : "path";
       if (!executable) {
         if (!getAutoInstallEnabled()) {
           safeNotify(
@@ -167,7 +185,14 @@ export async function getLspClient(
       }
       if (controller.signal.aborted || shuttingDown || stoppingAllPromise)
         return null;
-      client = new LSPClient(root, [executable, ...server.command.slice(1)]);
+      client = new LSPClient(
+        root,
+        managed
+          ? [managed.command, ...managed.args]
+          : [executable, ...server.command.slice(1)],
+        undefined,
+        managed?.env,
+      );
       await client.start();
       if (controller.signal.aborted || shuttingDown || stoppingAllPromise) {
         await stopClientForShutdown(client);
@@ -187,6 +212,18 @@ export async function getLspClient(
         realPath,
         source,
         version: client.getServerVersion?.(),
+        ...(managed
+          ? {
+              entryPath: managed.entryPath,
+              requestedCommand: managed.requestedCommand,
+              interpreter: managed.interpreter,
+              packageName: managed.packageName,
+              packageVersion: managed.packageVersion,
+              packageVersionEvidence: managed.versionEvidence,
+              baselineVersion: managed.baselineVersion,
+              baselineDrift: managed.baselineDrift,
+            }
+          : {}),
       });
       updateLspStatus(ctx);
       return client;

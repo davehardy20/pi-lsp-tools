@@ -55,6 +55,38 @@ and relative `PATH` entries are not used for discovery.
 
 ### Auto-install
 
+Canonical bare `pyright-langserver` and `typescript-language-server` commands
+can use the separate owner registry `~/.pi/host-tools.json`:
+
+```json
+{"schemaVersion":1,"tools":{"typescript-language-server":{"sharedCommand":"/opt/homebrew/bin/typescript-language-server","baselineVersion":"5.1.3"}}}
+```
+
+The registry is optional and independent of the existing Biome `toolchain.json`.
+Use a regular, non-symlink POSIX file owned by your UID without group/other write
+access (mode0600). Its closed schema allows at most32 typed entries/64KiB;
+unknown well-typed IDs remain inert. A present file on platforms without supported
+ownership verification fails explicitly; absence preserves legacy Windows behavior.
+Manage Pyright as a pair: `pyright` and `pyright-langserver` entries require equal
+baselines and must resolve to the same physical official package/version.
+
+Only recognised bare server commands consult this registry, preserving all their
+arguments. Disabled servers and custom/absolute commands keep authority. Missing
+registry/entry keeps existing discovery/install policy; an invalid registry or
+broken managed tool fails without installation or fallback. Shared tools must be
+external to the workspace and outside package-manager `.bin` paths at every hop.
+Known package names, exact manifest bins, bounded regular metadata and contained
+physical JavaScript entries are verified before launching them with the current
+Node interpreter and a restricted environment. Generic wrappers are unsupported.
+Installed official host packages remain trusted executable code.
+
+`/lsp-status` distinguishes package-manifest version/baseline evidence from the
+optional version actually reported by LSP initialization. Missing protocol
+versions remain "not reported". No tool or baseline is upgraded automatically.
+Reload Pi after updating the installed checkout. Test coverage includes the shared
+wire/entry fixtures and real inert stdio launches; existing project TypeScript
+versions and the installation lifecycle remain unchanged.
+
 Automatic installation is **disabled by default**. Installed servers keep
 working without enabling it. To opt into global installations using
 `npm install -g`, `rustup`, or `go install`, configure

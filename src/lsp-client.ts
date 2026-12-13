@@ -166,12 +166,19 @@ export class LSPClient {
   private readonly root: string;
   private readonly command: string[];
   private readonly timeoutMs: number;
+  private readonly environment: NodeJS.ProcessEnv | undefined;
   private serverVersion: string | undefined;
 
-  constructor(root: string, command: string[], timeoutMs = 15_000) {
+  constructor(
+    root: string,
+    command: string[],
+    timeoutMs = 15_000,
+    environment?: NodeJS.ProcessEnv,
+  ) {
     this.root = root;
     this.command = command;
     this.timeoutMs = timeoutMs;
+    this.environment = environment;
   }
 
   async start(): Promise<void> {
@@ -183,6 +190,7 @@ export class LSPClient {
       cwd: this.root,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      ...(this.environment ? { env: this.environment } : {}),
     });
     let closed!: () => void;
     const closure = {
