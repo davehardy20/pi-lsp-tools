@@ -234,6 +234,12 @@ npm run build
 npm test
 ```
 
+Development requires Node 22.19.0 or later. The development SDK is pinned to
+Pi 1.10.0 with TypeBox 1.3.27; the host continues to supply the runtime peers.
+The SDK-scoped minimatch override patches its dependency without selecting a
+project compiler or a language server. Weekly grouped Dependabot proposals
+require review, and CI audits the complete development/runtime dependency graph.
+
 PR checks run locked installs, typecheck, build and the full suite on Ubuntu.
 A Windows job also runs typecheck/build, bounded process-shutdown contracts,
 and real `.cmd` contracts for npm, pnpm, Yarn and a language-server fixture,
