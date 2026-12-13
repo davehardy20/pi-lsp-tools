@@ -867,7 +867,7 @@ export default function lspToolsExtension(pi: ExtensionAPI) {
 					installation,
 					...servers.map(
 						(server) =>
-							`${server.serverId}: ${server.executable} (${server.source}; version=${server.version ?? "not reported"})`,
+							`${server.serverId}: ${server.entryPath ?? server.executable} (${server.source}; protocol version=${server.version ?? "not reported"}${server.packageVersion ? `; package=${server.packageName}@${server.packageVersion}; baseline=${server.baselineVersion}${server.baselineDrift ? " (drift)" : ""}; Node=${server.interpreter}` : ""})`,
 					),
 					...installationFailures.map(
 						(failure) =>

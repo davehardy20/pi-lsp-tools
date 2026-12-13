@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const mocks = vi.hoisted(() => ({
   install: vi.fn(),
@@ -46,8 +49,11 @@ vi.mock("../src/lsp-client.js", () => ({
 import { getLspClient, stopAllLspClients } from "../src/lsp-service.js";
 
 const ctx = { hasUI: true, ui: { notify: vi.fn(), setStatus: vi.fn() } };
+let privateHome: string;
 
 beforeEach(() => {
+  privateHome = mkdtempSync(join(tmpdir(), "lsp-service-home-"));
+  vi.stubEnv("HOME", privateHome);
   vi.clearAllMocks();
   mocks.clients.length = 0;
   mocks.autoInstall.mockReturnValue(true);
@@ -56,6 +62,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await stopAllLspClients(ctx);
+  vi.unstubAllEnvs();
+  rmSync(privateHome, { recursive: true, force: true });
 });
 
 describe("LSP installation startup", () => {
